@@ -106,7 +106,7 @@ async function approveLogin() {
   const { wallet, challenge } = pendingLogin;
   pendingLogin = null;
   const signature = await sign(wallet.keyPair.privateKey, challenge.message);
-  await api("/api/login", { nonce: challenge.nonce, signature });
+  await api("/api/login", { challenge: challenge.challenge, signature });
   location.href = "/me";
 }
 

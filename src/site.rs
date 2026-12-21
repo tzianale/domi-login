@@ -1,13 +1,17 @@
 //! The relying site: a website that lets people "Sign in with Domi".
 //!
 //! It holds no user keys. The login flow:
-//! 1. `POST /api/challenge {did}`: the site issues a one-time challenge bound to
-//!    its own origin, the DID, a random nonce and an expiry.
+//! 1. `POST /api/challenge {did}`: the site issues a challenge bound to its own
+//!    origin, the DID, a random nonce and an expiry. The challenge travels as a
+//!    token sealed with the site's challenge key, so the site stores nothing per
+//!    challenge: no table for anyone to fill, and no way for one caller to
+//!    evict another caller's challenge.
 //! 2. The browser wallet checks the audience is the page's own origin, then
-//!    signs the challenge with its non-extractable key.
-//! 3. `POST /api/login {nonce, signature}`: the site consumes the challenge
-//!    (whatever the outcome), fetches the DID's key from the registry, verifies
-//!    the signature and sets an HttpOnly session cookie.
+//!    signs the challenge message with its non-extractable key.
+//! 3. `POST /api/login {challenge, signature}`: the site checks the seal and
+//!    expiry, fetches the DID's key from the registry, verifies the signature,
+//!    records the nonce as used (so the login cannot be replayed) and sets an
+//!    HttpOnly session cookie.
 //! 4. Protected pages (`/me`, `/api/me`) require that cookie.
 
 use std::collections::HashMap;
@@ -29,10 +33,6 @@ use crate::crypto::{self, DID_PREFIX};
 use crate::session::{Claims, SessionKey};
 
 const COOKIE: &str = "domi_session";
-/// Upper bound on outstanding challenges, a backstop against memory growth.
-/// Challenges are only issued for registered DIDs, at most one per DID, so
-/// filling this takes that many registrations, not just that many requests.
-const MAX_PENDING: usize = 10_000;
 
 #[derive(Clone, Debug)]
 pub struct SiteConfig {
@@ -46,46 +46,37 @@ pub struct SiteConfig {
     pub secure_cookie: bool,
 }
 
-struct Pending {
+/// What a challenge token carries.
+#[derive(Serialize, Deserialize)]
+struct ChallengeClaims {
     did: String,
-    expires: u64,
+    nonce: String,
+    exp: u64,
 }
 
-/// Outstanding challenges, by nonce, with an index so each DID has at most one.
+/// Nonces of challenges that already produced a session, kept until they
+/// expire. Only a successful login adds one, which takes a registered key.
 #[derive(Default)]
-struct Challenges {
-    by_nonce: HashMap<String, Pending>,
-    by_did: HashMap<String, String>,
+struct UsedNonces {
+    expiry_by_nonce: HashMap<String, u64>,
+    prune_at: usize,
 }
 
-impl Challenges {
-    /// Issues a challenge for `did`, replacing any earlier one for that DID.
-    fn issue(&mut self, did: &str, nonce: String, expires: u64, now: u64) -> bool {
-        if let Some(old) = self.by_did.remove(did) {
-            self.by_nonce.remove(&old);
+impl UsedNonces {
+    /// Marks `nonce` as used. Returns false if it already was.
+    fn claim(&mut self, nonce: &str, exp: u64, now: u64) -> bool {
+        if self.expiry_by_nonce.len() >= self.prune_at {
+            self.expiry_by_nonce.retain(|_, e| *e > now);
+            // Prune again once the live set has doubled: amortized O(1) per login.
+            self.prune_at = (self.expiry_by_nonce.len() * 2).max(1024);
         }
-        if self.by_nonce.len() >= MAX_PENDING {
-            self.by_nonce.retain(|_, p| p.expires > now);
-            self.by_did.retain(|_, n| self.by_nonce.contains_key(n));
-            if self.by_nonce.len() >= MAX_PENDING {
-                return false;
+        match self.expiry_by_nonce.entry(nonce.to_string()) {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(exp);
+                true
             }
         }
-        self.by_did.insert(did.to_string(), nonce.clone());
-        self.by_nonce.insert(
-            nonce,
-            Pending {
-                did: did.to_string(),
-                expires,
-            },
-        );
-        true
-    }
-
-    fn take(&mut self, nonce: &str) -> Option<Pending> {
-        let pending = self.by_nonce.remove(nonce)?;
-        self.by_did.remove(&pending.did);
-        Some(pending)
     }
 }
 
@@ -93,7 +84,9 @@ pub struct Site {
     config: SiteConfig,
     http: reqwest::Client,
     sessions: SessionKey,
-    challenges: Mutex<Challenges>,
+    /// A different key from `sessions`, so a challenge is never a valid session.
+    challenge_key: SessionKey,
+    used: Mutex<UsedNonces>,
 }
 
 impl Site {
@@ -102,7 +95,8 @@ impl Site {
             config,
             http: reqwest::Client::new(),
             sessions: SessionKey::random(),
-            challenges: Mutex::new(Challenges::default()),
+            challenge_key: SessionKey::random(),
+            used: Mutex::new(UsedNonces::default()),
         })
     }
 }
@@ -160,6 +154,8 @@ struct ChallengeRequest {
 
 #[derive(Serialize)]
 struct ChallengeResponse {
+    /// Sealed token to send back with the signature.
+    challenge: String,
     nonce: String,
     message: String,
     audience: String,
@@ -170,27 +166,17 @@ async fn challenge(State(site): State<Arc<Site>>, Json(req): Json<ChallengeReque
     if !is_well_formed_did(&req.did) {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "malformed DID");
     }
-    // Only registered DIDs get challenges, so random DIDs can't fill the table.
-    if let Err(resp) = lookup_key(&site, &req.did).await {
-        return resp;
-    }
-    let now = now();
     let nonce = hex::encode(crypto::random_bytes::<16>());
-    let expires = now + site.config.challenge_ttl_secs;
-    let issued = site
-        .challenges
-        .lock()
-        .expect("lock poisoned")
-        .issue(&req.did, nonce.clone(), expires, now);
-    if !issued {
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many pending logins, try again shortly",
-        );
-    }
+    let expires = now() + site.config.challenge_ttl_secs;
+    let challenge = site.challenge_key.seal(&ChallengeClaims {
+        did: req.did.clone(),
+        nonce: nonce.clone(),
+        exp: expires,
+    });
     let audience = site.config.origin.clone();
     let message = login_message(&audience, &req.did, &nonce, expires);
     Json(ChallengeResponse {
+        challenge,
         nonce,
         message,
         audience,
@@ -201,33 +187,37 @@ async fn challenge(State(site): State<Arc<Site>>, Json(req): Json<ChallengeReque
 
 #[derive(Deserialize)]
 struct LoginRequest {
-    nonce: String,
+    challenge: String,
     signature: String,
 }
 
 async fn login(State(site): State<Arc<Site>>, Json(req): Json<LoginRequest>) -> Response {
-    // Remove first: a challenge is single-use even when the attempt fails.
-    let pending = site.challenges.lock().expect("lock poisoned").take(&req.nonce);
-    let Some(pending) = pending else {
-        return error(StatusCode::UNAUTHORIZED, "unknown or already used challenge");
+    let Some(ch) = site.challenge_key.open::<ChallengeClaims>(&req.challenge) else {
+        return error(StatusCode::UNAUTHORIZED, "invalid challenge");
     };
-    let now = now();
-    if now >= pending.expires {
+    if now() >= ch.exp {
         return error(StatusCode::UNAUTHORIZED, "challenge expired");
     }
 
-    let public_key = match lookup_key(&site, &pending.did).await {
+    let public_key = match lookup_key(&site, &ch.did).await {
         Ok(key) => key,
         Err(resp) => return resp,
     };
-    let message = login_message(&site.config.origin, &pending.did, &req.nonce, pending.expires);
+    let message = login_message(&site.config.origin, &ch.did, &ch.nonce, ch.exp);
     if crypto::verify(&public_key, &message, &req.signature).is_err() {
         return error(StatusCode::UNAUTHORIZED, "signature does not verify");
     }
 
+    // Claim the nonce only after the signature checks out, under one lock, so a
+    // replay loses even when it races the original request.
+    let now = now();
+    if !site.used.lock().expect("lock poisoned").claim(&ch.nonce, ch.exp, now) {
+        return error(StatusCode::UNAUTHORIZED, "challenge already used");
+    }
+
     let exp = now + site.config.session_ttl_secs;
     let token = site.sessions.issue(&Claims {
-        sub: pending.did.clone(),
+        sub: ch.did.clone(),
         exp,
     });
     let mut cookie = format!(
@@ -237,7 +227,7 @@ async fn login(State(site): State<Arc<Site>>, Json(req): Json<LoginRequest>) -> 
     if site.config.secure_cookie {
         cookie.push_str("; Secure");
     }
-    let mut resp = Json(json!({ "did": pending.did, "expires": exp })).into_response();
+    let mut resp = Json(json!({ "did": ch.did, "expires": exp })).into_response();
     resp.headers_mut().insert(
         header::SET_COOKIE,
         HeaderValue::from_str(&cookie).expect("ascii cookie"),
@@ -378,23 +368,24 @@ mod tests {
     }
 
     #[test]
-    fn one_pending_challenge_per_did() {
-        let mut c = Challenges::default();
-        assert!(c.issue("did:a", "n1".into(), 100, 0));
-        assert!(c.issue("did:a", "n2".into(), 100, 0));
-        assert!(c.take("n1").is_none(), "replaced challenge is gone");
-        assert_eq!(c.take("n2").unwrap().did, "did:a");
-        assert!(c.by_did.is_empty() && c.by_nonce.is_empty());
+    fn nonce_can_be_claimed_once() {
+        let mut used = UsedNonces::default();
+        assert!(used.claim("n1", 100, 0));
+        assert!(!used.claim("n1", 100, 0));
+        assert!(used.claim("n2", 100, 0));
     }
 
     #[test]
-    fn cap_reclaims_expired_challenges() {
-        let mut c = Challenges::default();
-        for i in 0..MAX_PENDING {
-            assert!(c.issue(&format!("did:{i}"), format!("n{i}"), 10, 0));
+    fn expired_nonces_are_pruned_but_live_ones_kept() {
+        let mut used = UsedNonces::default();
+        // Fill exactly to the first prune threshold (1024 entries).
+        for i in 0..1023 {
+            assert!(used.claim(&format!("old{i}"), 10, 0));
         }
-        assert!(!c.issue("did:new", "x".into(), 20, 5), "full while all are live");
-        assert!(c.issue("did:new", "x".into(), 20, 10), "expired ones are pruned");
-        assert_eq!((c.by_nonce.len(), c.by_did.len()), (1, 1));
+        assert!(used.claim("live", 1000, 0));
+        assert_eq!(used.expiry_by_nonce.len(), 1024);
+        assert!(used.claim("new", 1000, 50)); // at the threshold: prunes at t=50
+        assert_eq!(used.expiry_by_nonce.len(), 2, "expired ones dropped");
+        assert!(!used.claim("live", 1000, 60), "a live nonce survives pruning");
     }
 }

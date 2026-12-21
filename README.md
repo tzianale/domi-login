@@ -31,7 +31,7 @@ cargo run --bin site       # an example website, http://127.0.0.1:4000
 Open **http://127.0.0.1:4000** (use `127.0.0.1`, not `localhost`: the wallet refuses challenges whose audience doesn't match the page's exact origin). Click **Create identity**, then **Sign in with Domi**.
 
 ```bash
-cargo test                 # 33 unit and end-to-end tests
+cargo test                 # 34 unit and end-to-end tests
 ```
 
 ## How it works
@@ -57,13 +57,13 @@ sequenceDiagram
     R-->>W: 201 block #n
 
     W->>S: POST /api/challenge {did}
-    S-->>W: audience, did, nonce, expires
+    S-->>W: message (audience, did, nonce, expires)<br/>+ the same fields HMAC-sealed
     Note over W: audience == location.origin?
-    W->>S: POST /api/login {nonce, signature}
-    Note over S: consume nonce (single use)<br/>not expired?
+    W->>S: POST /api/login {sealed challenge, signature}
+    Note over S: seal genuine? not expired?
     S->>R: GET /dids/{did}
     R-->>S: public key
-    Note over S: key matches DID?<br/>signature verifies?
+    Note over S: key matches DID?<br/>signature verifies?<br/>nonce not used before?
     S-->>W: Set-Cookie: session (HttpOnly, SameSite=Strict)
 ```
 
@@ -81,16 +81,17 @@ Each row is covered by a test, either in [`tests/flow.rs`](tests/flow.rs), where
 |---|---|---|
 | Claim someone else's DID with your own key | DID must equal `derive(pubkey)`; checked by the registry, and again by the site on every lookup | `registration_checks`, `rejects_did_not_derived_from_key` |
 | Register someone's DID and public key before they do | Registration requires a signature by that key | `rejects_registration_without_key_ownership` |
-| Replay a captured login | Challenges are single-use: consumed on the first attempt, success or not | `challenge_cannot_be_replayed`, `failed_attempt_burns_the_challenge` |
+| Replay a captured login | A challenge's nonce is recorded when it produces a session, until it expires; a second use is refused, even when racing the first | `challenge_cannot_be_replayed`, `nonce_can_be_claimed_once` |
 | Phishing site relays a real challenge | The signed message includes the audience; the site rebuilds it with its own origin, and the wallet refuses a foreign audience before signing | `signature_for_another_site_is_useless` |
 | Slow or stockpiled challenges | Challenges expire (120 s by default) | `expired_challenge_is_refused` |
 | Sign in with another identity's key | The signature is verified against the key the registry holds for the DID | `someone_elses_key_cannot_log_in` |
 | Forge or edit a session cookie | HMAC-SHA256 token with expiry, constant-time comparison; random key per process | `forged_or_cleared_session_is_refused`, `session::tests` |
 | Steal the key via XSS or a malicious page | The key is non-extractable and scoped to the origin; strict CSP (`script-src 'self'`, no inline script), `frame-ancestors 'none'` | `pages_send_security_headers`; `exportKey` failing was checked by hand in Chromium |
 | Tamper with the stored chain | Full replay validation on load; the registry refuses to start | `save_and_load_round_trip`, `detects_*` |
-| Locking everyone out by flooding challenges | Challenges only for registered DIDs, at most one pending per DID, 10,000 overall with expired ones pruned | `unregistered_did_gets_no_challenge`, `new_challenge_replaces_the_old_one`, `cap_reclaims_expired_challenges` |
+| Flooding challenges to lock users out | Challenges are HMAC-sealed tokens held by the client: the site stores nothing per challenge, so there is no table to fill and nobody can evict someone else's challenge | `others_cannot_evict_your_challenge` |
+| Forging or editing a challenge token | HMAC seal with its own key, separate from the session key | `tampered_challenge_is_refused`, `challenge_token_is_not_a_session` |
 
-Not covered: per-client rate limiting, which is what the two remaining denial-of-service paths need (registering thousands of DIDs to fill the challenge table, or repeatedly requesting challenges for a known DID so its owner's challenge keeps getting replaced); TLS termination (set `DOMI_SECURE_COOKIE=1` behind HTTPS), and losing the browser profile, which loses the identity because there is no recovery yet.
+Not covered: per-client rate limiting against plain request volume (the used-nonce set grows only with successful logins, which take a registered key, and is pruned as nonces expire); TLS termination (set `DOMI_SECURE_COOKIE=1` behind HTTPS), and losing the browser profile, which loses the identity because there is no recovery yet.
 
 ## Design decisions
 
@@ -98,6 +99,7 @@ Not covered: per-client rate limiting, which is what the two remaining denial-of
 - **Low-S and high-S signatures are both accepted.** Browsers produce either form; rejecting high-S would fail about half of all logins. Malleability doesn't matter here because challenges are single-use and keyed by nonce. Unit-tested with both forms; also checked by hand with 30 Chromium logins, 15 of which used high-S signatures.
 - **The DID is a commitment to the key.** Because `did = SHA-256(pubkey)[0..20]`, the site doesn't have to trust the registry: it re-derives the DID from whatever key the registry returns.
 - **The site is a separate process from the registry.** This keeps the trust boundaries honest: the registry stores only public data, and any site can verify logins without coordinating with it.
+- **Stateless challenges.** An earlier version kept pending challenges in a size-capped table. Any shared, capped table can be filled or churned by anonymous callers, which locks out either everyone or one chosen user. Sealing the challenge and handing it to the client removes that state; the only state left is replay protection for logins that succeeded.
 - **Stateless sessions.** An HMAC token in an `HttpOnly; SameSite=Strict` cookie. It has the same shape as an HS256 JWT, minus the header.
 
 ## API
