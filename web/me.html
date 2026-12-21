@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Domi: signed in</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="card">
+    <p class="eyebrow">Protected page</p>
+    <h1>You're signed in</h1>
+    <p>The server checked your session cookie before rendering this page. The cookie was issued only after your signature verified against the key the registry holds for:</p>
+    <code class="mono">{{DID}}</code>
+    <button id="logout" class="quiet">Sign out</button>
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>

@@ -4,13 +4,19 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-sha2 = "0.10"
-chrono = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-rand = "0.8"
 hex = "0.4"
-k256 = { version = "0.13", features = ["ecdsa", "std"] }
-axum = "0.6"
 tokio = { version = "1", features = ["full"] }
-hyper = { version = "0.14", features = ["client", "http1", "http2", "tcp"] }
+hmac = "0.13.0"
+base64 = "0.23.1"
+thiserror = "2.0.21"
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+axum = "0.8.9"
+sha2 = "0.11.3"
+getrandom = "0.4.4"
+p384 = { version = "0.14.0", features = ["ecdsa"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tower = "0.5.3"

@@ -1,11 +1,9 @@
 # Rust build output
 /target
 
-# Wallet file — contains private key, never commit this
-wallet.json
-
-# Blockchain data file (when persistence is added)
-blockchain.json
+# Registry chain file
+domi-chain.json
+domi-chain.tmp
 
 # Environment variables
 .env

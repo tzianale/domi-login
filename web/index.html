@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Domi: sign in without a password</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="card">
+    <p class="eyebrow">Example site</p>
+    <h1>Sign in with Domi</h1>
+
+    <section data-panel="create" hidden>
+      <p>No password. Your browser creates a key pair; the private half can never leave it. Your identity is derived from the public half and recorded on the Domi registry.</p>
+      <button id="create" class="primary">Create identity</button>
+    </section>
+
+    <section data-panel="login" hidden>
+      <p class="label">Identity in this browser</p>
+      <code id="wallet-did" class="mono"></code>
+      <button id="login" class="primary">Sign in with Domi</button>
+      <button id="forget" class="quiet">Forget this identity</button>
+    </section>
+
+    <section data-panel="sign" hidden>
+      <p class="label">Signature request</p>
+      <p>This site asks you to sign the message below. Your wallet checked that the audience is this page's own origin.</p>
+      <pre id="sign-message" class="mono"></pre>
+      <div class="row">
+        <button id="reject" class="quiet">Reject</button>
+        <button id="approve" class="primary">Sign and log in</button>
+      </div>
+    </section>
+
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>
