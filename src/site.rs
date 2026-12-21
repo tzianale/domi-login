@@ -63,8 +63,14 @@ struct UsedNonces {
 }
 
 impl UsedNonces {
-    /// Marks `nonce` as used. Returns false if it already was.
+    /// Marks `nonce` as used. Returns false if it already was, or if it has
+    /// expired. The expiry check must happen here, with the same `now` that
+    /// pruning uses: a record is only pruned once its nonce is expired, so a
+    /// nonce that is still accepted here is always still remembered.
     fn claim(&mut self, nonce: &str, exp: u64, now: u64) -> bool {
+        if now >= exp {
+            return false;
+        }
         if self.expiry_by_nonce.len() >= self.prune_at {
             self.expiry_by_nonce.retain(|_, e| *e > now);
             // Prune again once the live set has doubled: amortized O(1) per login.
@@ -209,10 +215,17 @@ async fn login(State(site): State<Arc<Site>>, Json(req): Json<LoginRequest>) -> 
     }
 
     // Claim the nonce only after the signature checks out, under one lock, so a
-    // replay loses even when it races the original request.
+    // replay loses even when it races the original request. `claim` re-checks
+    // expiry: the registry lookup above can take long enough for the challenge
+    // to expire, and its used-record to be pruned, in the meantime.
     let now = now();
     if !site.used.lock().expect("lock poisoned").claim(&ch.nonce, ch.exp, now) {
-        return error(StatusCode::UNAUTHORIZED, "challenge already used");
+        let reason = if now >= ch.exp {
+            "challenge expired"
+        } else {
+            "challenge already used"
+        };
+        return error(StatusCode::UNAUTHORIZED, reason);
     }
 
     let exp = now + site.config.session_ttl_secs;
@@ -373,6 +386,27 @@ mod tests {
         assert!(used.claim("n1", 100, 0));
         assert!(!used.claim("n1", 100, 0));
         assert!(used.claim("n2", 100, 0));
+    }
+
+    #[test]
+    fn expired_nonce_cannot_be_claimed() {
+        let mut used = UsedNonces::default();
+        assert!(!used.claim("n", 100, 100));
+        assert!(!used.claim("n", 100, 500));
+    }
+
+    #[test]
+    fn replay_after_prune_is_refused() {
+        // The original login claims the nonce; later its record is pruned. A
+        // replay that passed the handler's early expiry check but reaches
+        // `claim` after expiry must still lose.
+        let mut used = UsedNonces::default();
+        assert!(used.claim("n", 100, 10));
+        for i in 0..1100 {
+            used.claim(&format!("x{i}"), 1000, 200); // forces a prune at t=200
+        }
+        assert!(!used.expiry_by_nonce.contains_key("n"), "record was pruned");
+        assert!(!used.claim("n", 100, 200));
     }
 
     #[test]

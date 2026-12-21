@@ -31,7 +31,7 @@ cargo run --bin site       # an example website, http://127.0.0.1:4000
 Open **http://127.0.0.1:4000** (use `127.0.0.1`, not `localhost`: the wallet refuses challenges whose audience doesn't match the page's exact origin). Click **Create identity**, then **Sign in with Domi**.
 
 ```bash
-cargo test                 # 34 unit and end-to-end tests
+cargo test                 # 36 unit and end-to-end tests
 ```
 
 ## How it works
@@ -81,7 +81,7 @@ Each row is covered by a test, either in [`tests/flow.rs`](tests/flow.rs), where
 |---|---|---|
 | Claim someone else's DID with your own key | DID must equal `derive(pubkey)`; checked by the registry, and again by the site on every lookup | `registration_checks`, `rejects_did_not_derived_from_key` |
 | Register someone's DID and public key before they do | Registration requires a signature by that key | `rejects_registration_without_key_ownership` |
-| Replay a captured login | A challenge's nonce is recorded when it produces a session, until it expires; a second use is refused, even when racing the first | `challenge_cannot_be_replayed`, `nonce_can_be_claimed_once` |
+| Replay a captured login | A challenge's nonce is recorded when it produces a session, until it expires; a second use is refused, even when racing the first | `challenge_cannot_be_replayed`, `nonce_can_be_claimed_once`, `replay_after_prune_is_refused` |
 | Phishing site relays a real challenge | The signed message includes the audience; the site rebuilds it with its own origin, and the wallet refuses a foreign audience before signing | `signature_for_another_site_is_useless` |
 | Slow or stockpiled challenges | Challenges expire (120 s by default) | `expired_challenge_is_refused` |
 | Sign in with another identity's key | The signature is verified against the key the registry holds for the DID | `someone_elses_key_cannot_log_in` |
