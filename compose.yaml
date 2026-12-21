@@ -1,0 +1,29 @@
+# One-command demo: `docker compose up --build`, then open http://127.0.0.1:4000
+# (use 127.0.0.1, not localhost: the wallet checks that the challenge's audience
+# matches the page origin exactly).
+services:
+  registry:
+    build: .
+    command: registry
+    environment:
+      DOMI_REGISTRY_ADDR: 0.0.0.0:3000
+      DOMI_CHAIN_FILE: /data/chain/domi-chain.json
+    volumes:
+      - chain:/data/chain
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  site:
+    build: .
+    command: site
+    environment:
+      DOMI_SITE_ADDR: 0.0.0.0:4000
+      DOMI_SITE_ORIGIN: http://127.0.0.1:4000
+      DOMI_REGISTRY_URL: http://registry:3000
+    ports:
+      - "127.0.0.1:4000:4000"
+    depends_on:
+      - registry
+
+volumes:
+  chain:
