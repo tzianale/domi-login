@@ -29,8 +29,9 @@ use crate::crypto::{self, DID_PREFIX};
 use crate::session::{Claims, SessionKey};
 
 const COOKIE: &str = "domi_session";
-/// Upper bound on outstanding challenges, so unauthenticated callers cannot
-/// grow the server's memory without limit.
+/// Upper bound on outstanding challenges, a backstop against memory growth.
+/// Challenges are only issued for registered DIDs, at most one per DID, so
+/// filling this takes that many registrations, not just that many requests.
 const MAX_PENDING: usize = 10_000;
 
 #[derive(Clone, Debug)]
@@ -50,11 +51,49 @@ struct Pending {
     expires: u64,
 }
 
+/// Outstanding challenges, by nonce, with an index so each DID has at most one.
+#[derive(Default)]
+struct Challenges {
+    by_nonce: HashMap<String, Pending>,
+    by_did: HashMap<String, String>,
+}
+
+impl Challenges {
+    /// Issues a challenge for `did`, replacing any earlier one for that DID.
+    fn issue(&mut self, did: &str, nonce: String, expires: u64, now: u64) -> bool {
+        if let Some(old) = self.by_did.remove(did) {
+            self.by_nonce.remove(&old);
+        }
+        if self.by_nonce.len() >= MAX_PENDING {
+            self.by_nonce.retain(|_, p| p.expires > now);
+            self.by_did.retain(|_, n| self.by_nonce.contains_key(n));
+            if self.by_nonce.len() >= MAX_PENDING {
+                return false;
+            }
+        }
+        self.by_did.insert(did.to_string(), nonce.clone());
+        self.by_nonce.insert(
+            nonce,
+            Pending {
+                did: did.to_string(),
+                expires,
+            },
+        );
+        true
+    }
+
+    fn take(&mut self, nonce: &str) -> Option<Pending> {
+        let pending = self.by_nonce.remove(nonce)?;
+        self.by_did.remove(&pending.did);
+        Some(pending)
+    }
+}
+
 pub struct Site {
     config: SiteConfig,
     http: reqwest::Client,
     sessions: SessionKey,
-    challenges: Mutex<HashMap<String, Pending>>,
+    challenges: Mutex<Challenges>,
 }
 
 impl Site {
@@ -63,7 +102,7 @@ impl Site {
             config,
             http: reqwest::Client::new(),
             sessions: SessionKey::random(),
-            challenges: Mutex::new(HashMap::new()),
+            challenges: Mutex::new(Challenges::default()),
         })
     }
 }
@@ -131,26 +170,22 @@ async fn challenge(State(site): State<Arc<Site>>, Json(req): Json<ChallengeReque
     if !is_well_formed_did(&req.did) {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "malformed DID");
     }
+    // Only registered DIDs get challenges, so random DIDs can't fill the table.
+    if let Err(resp) = lookup_key(&site, &req.did).await {
+        return resp;
+    }
     let now = now();
     let nonce = hex::encode(crypto::random_bytes::<16>());
     let expires = now + site.config.challenge_ttl_secs;
-    {
-        let mut pending = site.challenges.lock().expect("lock poisoned");
-        if pending.len() >= MAX_PENDING {
-            pending.retain(|_, p| p.expires > now);
-            if pending.len() >= MAX_PENDING {
-                return error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "too many pending logins, try again shortly",
-                );
-            }
-        }
-        pending.insert(
-            nonce.clone(),
-            Pending {
-                did: req.did.clone(),
-                expires,
-            },
+    let issued = site
+        .challenges
+        .lock()
+        .expect("lock poisoned")
+        .issue(&req.did, nonce.clone(), expires, now);
+    if !issued {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many pending logins, try again shortly",
         );
     }
     let audience = site.config.origin.clone();
@@ -172,7 +207,7 @@ struct LoginRequest {
 
 async fn login(State(site): State<Arc<Site>>, Json(req): Json<LoginRequest>) -> Response {
     // Remove first: a challenge is single-use even when the attempt fails.
-    let pending = site.challenges.lock().expect("lock poisoned").remove(&req.nonce);
+    let pending = site.challenges.lock().expect("lock poisoned").take(&req.nonce);
     let Some(pending) = pending else {
         return error(StatusCode::UNAUTHORIZED, "unknown or already used challenge");
     };
@@ -340,5 +375,26 @@ mod tests {
         assert!(!is_well_formed_did(&format!("{DID_PREFIX}{}", "a1".repeat(21))));
         assert!(!is_well_formed_did("did:other:abc"));
         assert!(!is_well_formed_did("<script>"));
+    }
+
+    #[test]
+    fn one_pending_challenge_per_did() {
+        let mut c = Challenges::default();
+        assert!(c.issue("did:a", "n1".into(), 100, 0));
+        assert!(c.issue("did:a", "n2".into(), 100, 0));
+        assert!(c.take("n1").is_none(), "replaced challenge is gone");
+        assert_eq!(c.take("n2").unwrap().did, "did:a");
+        assert!(c.by_did.is_empty() && c.by_nonce.is_empty());
+    }
+
+    #[test]
+    fn cap_reclaims_expired_challenges() {
+        let mut c = Challenges::default();
+        for i in 0..MAX_PENDING {
+            assert!(c.issue(&format!("did:{i}"), format!("n{i}"), 10, 0));
+        }
+        assert!(!c.issue("did:new", "x".into(), 20, 5), "full while all are live");
+        assert!(c.issue("did:new", "x".into(), 20, 10), "expired ones are pruned");
+        assert_eq!((c.by_nonce.len(), c.by_did.len()), (1, 1));
     }
 }

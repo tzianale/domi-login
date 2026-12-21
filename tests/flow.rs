@@ -224,16 +224,28 @@ async fn signature_for_another_site_is_useless() {
 }
 
 #[tokio::test]
-async fn unregistered_did_cannot_log_in() {
+async fn unregistered_did_gets_no_challenge() {
+    // Otherwise anyone could fill the challenge table with made-up DIDs and
+    // lock every user out.
     let env = start(60).await;
     let ghost = Wallet::new();
-    let ch = env.challenge(&ghost).await;
+    let (status, _, _) = env.post("/api/challenge", json!({ "did": ghost.did })).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn new_challenge_replaces_the_old_one() {
+    let env = start(60).await;
+    let alice = Wallet::new();
+    env.register(&alice).await;
+    let first = env.challenge(&alice).await;
+    let second = env.challenge(&alice).await;
+    let sig = |ch: &Value| alice.sign(ch["message"].as_str().unwrap());
     assert_eq!(
-        env.login_with(&ch["nonce"], ghost.sign(ch["message"].as_str().unwrap()))
-            .await
-            .0,
+        env.login_with(&first["nonce"], sig(&first)).await.0,
         StatusCode::UNAUTHORIZED
     );
+    assert_eq!(env.login_with(&second["nonce"], sig(&second)).await.0, StatusCode::OK);
 }
 
 #[tokio::test]

@@ -31,7 +31,7 @@ cargo run --bin site       # an example website, http://127.0.0.1:4000
 Open **http://127.0.0.1:4000** (use `127.0.0.1`, not `localhost`: the wallet refuses challenges whose audience doesn't match the page's exact origin). Click **Create identity**, then **Sign in with Domi**.
 
 ```bash
-cargo test                 # 30 unit and end-to-end tests
+cargo test                 # 33 unit and end-to-end tests
 ```
 
 ## How it works
@@ -88,9 +88,9 @@ Each row is covered by a test, either in [`tests/flow.rs`](tests/flow.rs), where
 | Forge or edit a session cookie | HMAC-SHA256 token with expiry, constant-time comparison; random key per process | `forged_or_cleared_session_is_refused`, `session::tests` |
 | Steal the key via XSS or a malicious page | The key is non-extractable and scoped to the origin; strict CSP (`script-src 'self'`, no inline script), `frame-ancestors 'none'` | `pages_send_security_headers`; `exportKey` failing was checked by hand in Chromium |
 | Tamper with the stored chain | Full replay validation on load; the registry refuses to start | `save_and_load_round_trip`, `detects_*` |
-| Memory exhaustion via challenge spam | At most 10,000 pending challenges; expired ones are pruned | n/a |
+| Locking everyone out by flooding challenges | Challenges only for registered DIDs, at most one pending per DID, 10,000 overall with expired ones pruned | `unregistered_did_gets_no_challenge`, `new_challenge_replaces_the_old_one`, `cap_reclaims_expired_challenges` |
 
-Not covered: rate limiting, TLS termination (set `DOMI_SECURE_COOKIE=1` behind HTTPS), and losing the browser profile, which loses the identity because there is no recovery yet.
+Not covered: per-client rate limiting, which is what the two remaining denial-of-service paths need (registering thousands of DIDs to fill the challenge table, or repeatedly requesting challenges for a known DID so its owner's challenge keeps getting replaced); TLS termination (set `DOMI_SECURE_COOKIE=1` behind HTTPS), and losing the browser profile, which loses the identity because there is no recovery yet.
 
 ## Design decisions
 
