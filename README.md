@@ -1,6 +1,6 @@
 # domi
 
-[![CI](https://github.com/tzianale/domi-blockchain/actions/workflows/ci.yml/badge.svg)](https://github.com/tzianale/domi-blockchain/actions/workflows/ci.yml)
+[![CI](https://github.com/tzianale/domi-login/actions/workflows/ci.yml/badge.svg)](https://github.com/tzianale/domi-login/actions/workflows/ci.yml)
 
 Passwordless login with a decentralized identity, in Rust.
 
