@@ -5,9 +5,9 @@
 Passwordless login with a decentralized identity, in Rust.
 
 <p align="center">
-  <img src="docs/create.png" width="260" alt="1. Create identity">
-  <img src="docs/sign-request.png" width="260" alt="2. Sign the challenge">
-  <img src="docs/signed-in.png" width="260" alt="3. Signed in">
+  <img src="docs/create.png" height="160" alt="1. Create identity">
+  <img src="docs/sign-request.png" height="160" alt="2. Sign the challenge">
+  <img src="docs/signed-in.png" height="160" alt="3. Signed in">
 </p>
 
 ## Run
