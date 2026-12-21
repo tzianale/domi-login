@@ -158,7 +158,7 @@ function initIndex() {
     render();
   });
   $("forget").addEventListener("click", guard(async () => {
-    if (!confirm("Delete this identity from this browser? The key cannot be recovered.")) return;
+    if (!confirm("Delete this identity? It can't be recovered.")) return;
     await deleteWallet();
     await render();
   }));

@@ -14,24 +14,23 @@
     <h1>Sign in with Domi</h1>
 
     <section data-panel="create" hidden>
-      <p>No password. Your browser creates a key pair; the private half can never leave it. Your identity is derived from the public half and recorded on the Domi registry.</p>
+      <p>No password. Your key stays in this browser.</p>
       <button id="create" class="primary">Create identity</button>
     </section>
 
     <section data-panel="login" hidden>
-      <p class="label">Identity in this browser</p>
+      <p class="label">Your identity</p>
       <code id="wallet-did" class="mono"></code>
       <button id="login" class="primary">Sign in with Domi</button>
-      <button id="forget" class="quiet">Forget this identity</button>
+      <button id="forget" class="quiet">Forget identity</button>
     </section>
 
     <section data-panel="sign" hidden>
-      <p class="label">Signature request</p>
-      <p>This site asks you to sign the message below. Your wallet checked that the audience is this page's own origin.</p>
+      <p class="label">Sign to log in</p>
       <pre id="sign-message" class="mono"></pre>
       <div class="row">
         <button id="reject" class="quiet">Reject</button>
-        <button id="approve" class="primary">Sign and log in</button>
+        <button id="approve" class="primary">Sign</button>
       </div>
     </section>
 
